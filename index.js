@@ -54,6 +54,7 @@ function createApp() {
     "http://localhost:3000",
     "http://localhost:3001",
     "http://localhost:3002",
+    "http://localhost:59883"
   ];
 
   app.use(
