@@ -5,7 +5,6 @@ import helmet from "helmet";
 import morgan from "morgan";
 import compression from "compression";
 import cluster from "node:cluster";
-import os from "node:os";
 import process from "node:process";
 
 import "./src/app/Config/cloudinary.js";
@@ -32,7 +31,14 @@ dotenv.config();
 
 const PORT = process.env.PORT || 5000;
 const isProduction = process.env.NODE_ENV === "production";
-const shouldCluster = isProduction && process.env.DISABLE_CLUSTER !== "true";
+const clusterWorkers = Number(process.env.CLUSTER_WORKERS ?? 1);
+if (!Number.isSafeInteger(clusterWorkers) || clusterWorkers < 1) {
+  throw new Error("CLUSTER_WORKERS must be a positive integer");
+}
+const shouldCluster =
+  isProduction &&
+  clusterWorkers > 1 &&
+  process.env.DISABLE_CLUSTER !== "true";
 
 // Helper function that creates and configures the Express app
 function createApp() {
@@ -111,18 +117,29 @@ function createApp() {
 // ────────────────────────────────────────────────
 
 if (cluster.isPrimary && shouldCluster) {
-  const numCPUs = os.availableParallelism();
+  const restartDelayMs = 1000;
+  console.log(`Primary ${process.pid} is running → forking ${clusterWorkers} workers`);
 
-  console.log(`Primary ${process.pid} is running → forking ${numCPUs} workers`);
+  function forkWorker() {
+    try {
+      const worker = cluster.fork();
+      worker.process.on("error", (err) => {
+        console.error(`Worker ${worker.process.pid} failed to start:`, err);
+      });
+    } catch (err) {
+      console.error("Failed to fork worker:", err);
+      setTimeout(forkWorker, restartDelayMs).unref();
+    }
+  }
 
-  for (let i = 0; i < numCPUs; i++) {
-    cluster.fork();
+  for (let i = 0; i < clusterWorkers; i++) {
+    forkWorker();
   }
 
   cluster.on("exit", (worker, code, signal) => {
     console.log(`Worker ${worker.process.pid} died (code ${code}, signal ${signal})`);
-    console.log("→ Starting a new worker...");
-    cluster.fork(); // Auto-restart crashed workers
+    console.log(`→ Restarting worker in ${restartDelayMs}ms...`);
+    setTimeout(forkWorker, restartDelayMs).unref();
   });
 
 } else {
